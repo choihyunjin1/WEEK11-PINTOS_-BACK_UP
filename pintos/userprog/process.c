@@ -1360,11 +1360,31 @@ install_page (void *upage, void *kpage, bool writable) {
  * If you want to implement the function for only project 2, implement it on the
  * upper block. */
 
+struct lazy_load_arg {
+	struct file *file;
+	off_t ofs;
+	size_t read_bytes;
+	size_t zero_bytes;
+};
+
 static bool
 lazy_load_segment (struct page *page, void *aux) {
-	/* TODO: Load the segment from the file */
-	/* TODO: This called when the first page fault occurs on address VA. */
-	/* TODO: VA is available when calling this function. */
+	struct lazy_load_arg *args = aux;
+	void *kva = page->frame->kva;
+	bool success = false;
+
+	/* 실행 파일에서 필요한 byte만 frame에 읽어 온다. */
+	lock_acquire (&filesys_lock);
+	if (file_read_at (args->file, kva, args->read_bytes, args->ofs)
+			== (off_t) args->read_bytes) {
+		/* 파일에서 읽지 않는 나머지 영역은 0으로 채운다. */
+		memset ((uint8_t *) kva + args->read_bytes, 0, args->zero_bytes);
+		success = true;
+	}
+	lock_release (&filesys_lock);
+
+	free (args);
+	return success;
 }
 
 /* Loads a segment starting at offset OFS in FILE at address
@@ -1395,16 +1415,28 @@ load_segment (struct file *file, off_t ofs, uint8_t *upage,
 		size_t page_read_bytes = read_bytes < PGSIZE ? read_bytes : PGSIZE;
 		size_t page_zero_bytes = PGSIZE - page_read_bytes;
 
-		/* TODO: Set up aux to pass information to the lazy_load_segment. */
-		void *aux = NULL;
-		if (!vm_alloc_page_with_initializer (VM_ANON, upage,
-		                                     writable, lazy_load_segment, aux))
+		struct lazy_load_arg *aux = malloc (sizeof *aux);
+		if (aux == NULL)
 			return false;
+
+		/* 이 page가 나중에 fault 났을 때 읽어야 할 파일 위치와 크기를 저장한다. */
+		aux->file = file;
+		aux->ofs = ofs;
+		aux->read_bytes = page_read_bytes;
+		aux->zero_bytes = page_zero_bytes;
+
+		if (!vm_alloc_page_with_initializer (VM_ANON, upage,
+											writable, lazy_load_segment, aux)) {
+			free (aux);
+			return false;
+		}
 
 		/* Advance. */
 		read_bytes -= page_read_bytes;
 		zero_bytes -= page_zero_bytes;
+		ofs += page_read_bytes;
 		upage += PGSIZE;
+
 	}
 	return true;
 }
@@ -1415,11 +1447,15 @@ setup_stack (struct intr_frame *if_) {
 	bool success = false;
 	void *stack_bottom = (void *) (((uint8_t *) USER_STACK) - PGSIZE);
 
-	/* TODO: Map the stack on stack_bottom and claim the page immediately.
-	 * TODO: If success, set the rsp accordingly.
-	 * TODO: You should mark the page is stack. */
-	/* TODO: Your code goes here */
+	/* stack_bottom 주소를 anonymous stack page로 SPT에 등록한다. */
+	if (vm_alloc_page (VM_ANON | VM_MARKER_0, stack_bottom, true)) {
+		/* 첫 stack page는 lazy loading을 기다리지 않고 즉시 frame을 붙인다. */
+		success = vm_claim_page (stack_bottom);
+		if (success)
+			if_->rsp = USER_STACK;
+	}
 
 	return success;
 }
+
 #endif /* VM */

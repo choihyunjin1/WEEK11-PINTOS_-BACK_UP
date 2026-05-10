@@ -1,6 +1,7 @@
 #ifndef VM_VM_H
 #define VM_VM_H
 #include <stdbool.h>
+#include "hash.h"
 #include "threads/palloc.h"
 
 enum vm_type {
@@ -47,6 +48,18 @@ struct page {
 
 	/* Your implementation */
 
+	/* 이 page가 write 가능한지 저장한다.
+	   나중에 read-only 코드 영역 보호, mmap 권한 검사에 사용된다. */
+	bool canwrite;
+
+	/* 이 page를 소유한 thread/process를 저장한다.
+	   나중에 pml4 접근, eviction, cleanup 때 필요하다. */
+	struct thread *owner;
+
+	/* 이 page를 SPT hash table 안에 넣기 위한 연결 고리다.
+	   hash table에 들어가는 모든 원소는 hash_elem을 하나씩 가진다. */
+	struct hash_elem hash_elem;
+
 	/* Per-type data are binded into the union.
 	 * Each function automatically detects the current union */
 	union {
@@ -85,6 +98,13 @@ struct page_operations {
  * We don't want to force you to obey any specific design for this struct.
  * All designs up to you for this. */
 struct supplemental_page_table {
+	/* 이 프로세스가 가진 struct page들을 저장하는 hash table이다.
+	   key는 page->va, 즉 user virtual address다. */   
+	struct hash pages;
+
+		/* SPT가 hash_init()을 거쳐 사용 가능한 상태인지 표시한다.
+	   초기화 전 SPT를 잘못 조회하는 것을 막기 위한 안전장치다. */
+	bool initialized;
 };
 
 #include "threads/thread.h"
